@@ -45,18 +45,26 @@ type Dao[T any] struct {
 }
 
 // NewDao 创建Dao
-func NewDao[T any](db *DB) *Dao[T] {
-	dao := &Dao[T]{db: db.GetGormDB()}
-	// 主动创建数据库
-	m := new(T)
-	name := reflect.TypeOf(*m).Name()
-	if dao.db.Migrator().HasTable(name) == false {
-		err := dao.db.AutoMigrate(m)
-		if err != nil {
-			return nil
-		}
-	}
-	return dao
+func NewDao[T any](db *qdb.DB) *qdb.Dao[T] {
+    var probe T
+    // 取 TableName()
+    tn, ok := tableName(probe)
+    if !ok { // 实体没实现 TableName() → 退回原行为
+        return qdb.NewDao[T](db)
+    }
+    g := db.GetGormDB()
+    if g.Migrator().HasTable(&probe) { // 表已存在 → 建哨兵表跳过迁移
+        name := reflect.TypeOf(probe).Name()
+        _ = g.Exec(fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (id int PRIMARY KEY)", name)).Error
+    }
+    return qdb.NewDao[T](db)
+}
+
+func tableName(v any) (string, bool) {
+    if t, ok := v.(interface{ TableName() string }); ok {
+        return t.TableName(), true
+    }
+    return "", false
 }
 
 // DB 返回数据库连接
