@@ -2,18 +2,18 @@ package qdb
 
 import (
 	"errors"
+	"time"
+
 	"github.com/kamioair/utils/qtime"
 	"gorm.io/gorm"
-	"reflect"
-	"time"
 )
 
 // Base 基础数据模型
 type Base struct {
-	Id        uint64         `gorm:"primaryKey;column:id"`       // 唯一号
-	CreateAt  qtime.DateTime `gorm:"column:create_at"`           // 创建时间
-	UpdatedAt qtime.DateTime `gorm:"index;column:updated_at"`    // 最后操作时间
-	Info  string         `gorm:"column:info;type:text"` // 其他扩展内容
+	Id        uint64         `gorm:"primaryKey;column:id"`    // 唯一号
+	CreateAt  qtime.DateTime `gorm:"column:create_at"`        // 创建时间
+	UpdatedAt qtime.DateTime `gorm:"index;column:updated_at"` // 最后操作时间
+	Info      string         `gorm:"column:info;type:text"`   // 其他扩展内容
 }
 
 // BeforeCreate 创建前钩子 - 自动设置时间
@@ -45,26 +45,23 @@ type Dao[T any] struct {
 }
 
 // NewDao 创建Dao
-func NewDao[T any](db *qdb.DB) *qdb.Dao[T] {
-    var probe T
-    // 取 TableName()
-    tn, ok := tableName(probe)
-    if !ok { // 实体没实现 TableName() → 退回原行为
-        return qdb.NewDao[T](db)
-    }
-    g := db.GetGormDB()
-    if g.Migrator().HasTable(&probe) { // 表已存在 → 建哨兵表跳过迁移
-        name := reflect.TypeOf(probe).Name()
-        _ = g.Exec(fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (id int PRIMARY KEY)", name)).Error
-    }
-    return qdb.NewDao[T](db)
-}
-
-func tableName(v any) (string, bool) {
-    if t, ok := v.(interface{ TableName() string }); ok {
-        return t.TableName(), true
-    }
-    return "", false
+func NewDao[T any](db *DB) *Dao[T] {
+	dao := &Dao[T]{db: db.GetGormDB()}
+	// 主动创建数据库表
+	// 判定传实体本身（而非 Go 类型名字符串）：gorm 的 HasTable 会走与
+	// AutoMigrate 完全相同的表名解析路径（TableName() 优先，其次命名策略），
+	// 保证「表存在则跳过、不存在才新建」对实现 TableName() 的实体同样成立。
+	// 修复：实现 TableName() 的实体原按类型名判表恒不命中，每次 NewDao
+	// 都对存量表跑 AutoMigrate，把 varchar(2) DEFAULT '01' 等列 ALTER 成
+	// longtext 且默认值/注释被清空（cp_user_member.status 事故根因）。
+	m := new(T)
+	if dao.db.Migrator().HasTable(m) == false {
+		err := dao.db.AutoMigrate(m)
+		if err != nil {
+			return nil
+		}
+	}
+	return dao
 }
 
 // DB 返回数据库连接
